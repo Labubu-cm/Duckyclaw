@@ -1,76 +1,23 @@
-menu "configure app (your_chat_bot) "
+menu "configure app (DuckyClaw) "
 
-config APP_CONFIG
-    bool
-    default y
+    config SYS_BUS_OUTBOUND_STACK_SIZE
+        int "SYS bus outbound thread stack size (bytes)"
+        default 8192
+        help
+            Stack size in bytes for the SYS bus outbound thread (default 8*1024).
 
-# When display2 is active, the old display system (ENABLE_COMP_AI_DISPLAY /
-# ENABLE_AI_CHAT_CUSTOM_UI) is neither needed nor wanted. The CMakeLists.txt
-# already enforces mutual exclusion at compile time — this ensures Kconfig
-# follows the same rule so menuconfig stays clean and board configs don't
-# accidentally carry conflicting options.
-if !ENABLE_CHAT_DISPLAY2
+    config IM_BRIDGE_STACK_SIZE
+        int "IM bridge thread stack size (bytes)"
+        default 4096
+        help
+            Stack size in bytes for the IM bridge thread (default 4*1024).
 
-config APP_OLD_DISPLAY_ENABLE
-    bool
-    default y
-    select ENABLE_COMP_AI_DISPLAY
-    select ENABLE_AI_CHAT_CUSTOM_UI
-
-endif # !ENABLE_CHAT_DISPLAY2
-
-config TUYA_PRODUCT_ID
-    string "product ID of project"
-    default "tc4npvmouw5nggae"
-
-config ENABLE_BATTERY
-    bool "enable the battery module"
-    default n
-
-config ENABLE_GESTURE
-    bool "enable gesture recognition (MPU6050)"
-    default n
-    depends on ENABLE_CHAT_DISPLAY2
-    help
-        Enables MPU6050-based gesture recognition.
-        Tap, direction (left/right/up/down), and shake gestures are
-        mapped to emotion GIFs on the display.
-        Wiring: SCL=P6, SDA=P7, AD0=GND
-
-config ENABLE_DUCKYCLAW_AGENT
-    bool "Enable DuckyClaw Agent Engine"
-    default n
-    help
-        Integrates DuckyClaw agent loop, sys_bus, Feishu IM, MCP tools,
-        memory, skills, and cron into your_chat_bot.
-        When disabled, runs in original voice-chat-only mode (Phase 1).
-
-config DUCKY_CLAW_AGENT_STACK
-    int "Agent loop thread stack size (bytes)"
-    default 24576
-    depends on ENABLE_DUCKYCLAW_AGENT
-
-config DUCKY_CLAW_CONTEXT_BUF_SIZE
-    int "Agent context buffer size (bytes)"
-    default 32768
-    depends on ENABLE_DUCKYCLAW_AGENT
-
-config DUCKY_CLAW_HISTORY_MAX_COUNT
-    int "Max history message count"
-    default 10
-    depends on ENABLE_DUCKYCLAW_AGENT
-
-config SYS_BUS_OUTBOUND_STACK_SIZE
-    int "Sys bus outbound dispatch stack size (bytes)"
-    default 8192
-    depends on ENABLE_DUCKYCLAW_AGENT
-
-config CRON_THREAD_STACK
-    int "Cron service thread stack size (bytes)"
-    default 6144
-    depends on ENABLE_DUCKYCLAW_AGENT
-
-rsource "../ai_components/Kconfig"
-rsource "src/display/display2/Kconfig"
+rsource "./ai_components/Kconfig"
+rsource "./cron_service/Kconfig"
+rsource "./gateway/Kconfig"
+rsource "./IM/Kconfig"
+rsource "./agent/Kconfig"
+rsource "./components/lua/Kconfig"
+rsource "./tools/Kconfig"
 
 endmenu

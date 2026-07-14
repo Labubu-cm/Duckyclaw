@@ -1,5 +1,5 @@
 /**
- * @file reset_netcfg.h
+ * @file reset_netcfg.c
  * @brief Implements reset network configuration functionality for IoT devices
  *
  * This source file provides the implementation of the reset network configuration
