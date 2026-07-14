@@ -20,6 +20,7 @@
 #include "ai_mcp_server.h"
 
 #include "tal_api.h"
+#include "tal_mutex.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -27,14 +28,19 @@
  *  Weather cache
  * ================================================================ */
 
+/* Weather cache + mutex (updated by background weather refresh thread,
+ * read by MCP tool handler — protect concurrent access) */
+static MUTEX_HANDLE                s_weather_mutex  = NULL;
 static WEATHER_CURRENT_CONDITIONS_T s_weather;
 static bool                         s_weather_valid = false;
 
 void weather_update_cache(const WEATHER_CURRENT_CONDITIONS_T *cond)
 {
     if (!cond) return;
+    if (s_weather_mutex) tal_mutex_lock(s_weather_mutex);
     memcpy(&s_weather, cond, sizeof(s_weather));
     s_weather_valid = true;
+    if (s_weather_mutex) tal_mutex_unlock(s_weather_mutex);
 }
 
 /* ================================================================
@@ -110,7 +116,22 @@ static OPERATE_RET __tool_get_weather(const MCP_PROPERTY_LIST_T *properties,
     (void)properties;
     (void)user_data;
 
-    if (!s_weather_valid) {
+    int weather_code;
+    int temp, real_feel, humi, mbar, uvi;
+
+    if (s_weather_mutex) tal_mutex_lock(s_weather_mutex);
+    bool valid = s_weather_valid;
+    if (valid) {
+        weather_code = s_weather.weather;
+        temp     = s_weather.temp;
+        real_feel = s_weather.real_feel;
+        humi     = s_weather.humi;
+        mbar     = s_weather.mbar;
+        uvi      = s_weather.uvi;
+    }
+    if (s_weather_mutex) tal_mutex_unlock(s_weather_mutex);
+
+    if (!valid) {
         ai_mcp_return_value_set_str(ret_val,
             "Weather data not available yet. "
             "The device is still waiting for the first cloud fetch "
@@ -122,9 +143,8 @@ static OPERATE_RET __tool_get_weather(const MCP_PROPERTY_LIST_T *properties,
     snprintf(buf, sizeof(buf),
              "Weather: %s | Temperature: %d°C (feels %d°C) | "
              "Humidity: %d%% | Pressure: %d mbar | UV: %d",
-             __weather_code_to_name(s_weather.weather),
-             s_weather.temp, s_weather.real_feel,
-             s_weather.humi, s_weather.mbar, s_weather.uvi);
+             __weather_code_to_name(weather_code),
+             temp, real_feel, humi, mbar, uvi);
 
     ai_mcp_return_value_set_str(ret_val, buf);
     PR_INFO("[WEATHER] MCP get_weather → %s", buf);
@@ -138,6 +158,14 @@ static OPERATE_RET __tool_get_weather(const MCP_PROPERTY_LIST_T *properties,
 OPERATE_RET tool_weather_register(void)
 {
     OPERATE_RET rt = OPRT_OK;
+
+    if (!s_weather_mutex) {
+        rt = tal_mutex_create_init(&s_weather_mutex);
+        if (rt != OPRT_OK) {
+            PR_ERR("[WEATHER] mutex init failed: %d", rt);
+            return rt;
+        }
+    }
 
     TUYA_CALL_ERR_RETURN(
         AI_MCP_TOOL_ADD(

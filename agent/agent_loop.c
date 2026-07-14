@@ -62,8 +62,8 @@
 
 /* Buffer size for a single tool result string.
  * Must be large enough to hold the full cron_list / read_file output.
- * 2 KB covers ~10 cron jobs with full field text. */
-#define TOOL_RESULT_BUF_SIZE  (512)
+ * 2 KB covers ~20 cron jobs or a typical file read snippet. */
+#define TOOL_RESULT_BUF_SIZE  (2048)
 
 /* Buffer holding the last complete AI text stream, set by
  * agent_loop_set_last_response() called from ducky_claw_chat.c on STREAM_STOP.

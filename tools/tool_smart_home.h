@@ -83,13 +83,14 @@ void smart_home_get_state(SMART_HOME_STATE_T *out);
 
 /**
  * @brief Device control functions — exposed for App DP reverse control
+ * @return OPRT_OK on hardware success, error code on failure
  */
-void smart_home_set_light_living(bool on);
-void smart_home_set_light_bedroom(bool on);
-void smart_home_set_color_bulb(bool on);
-void smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b);
-void smart_home_set_curtain_angle(int angle);
-void smart_home_set_doorbell(bool on);
+OPERATE_RET smart_home_set_light_living(bool on);
+OPERATE_RET smart_home_set_light_bedroom(bool on);
+OPERATE_RET smart_home_set_color_bulb(bool on);
+OPERATE_RET smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b);
+OPERATE_RET smart_home_set_curtain_angle(int angle);
+OPERATE_RET smart_home_set_doorbell(bool on);
 
 /* ---------------------------------------------------------------------------
  * DP report hook — implemented by tuya_main.c

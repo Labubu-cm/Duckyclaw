@@ -1,8 +1,15 @@
 /**
  * @file tools_register.c
- * @brief MCP tools registration for DuckyClaw
+ * @brief MCP tools registration for DuckyClaw (reference skeleton)
  * @version 0.1
  * @date 2025-03-25
+ *
+ * NOTE: The ACTIVE tool registration used at runtime for ATK T5AI Mini
+ * (DuckyHome) lives at:
+ *   TuyaOpen/apps/tuya.ai/your_chat_bot/src/duckyclaw/tools/tools_register.c
+ * That version registers smart_home / sensor / weather / seed and omits
+ * hw / exec / lua / openclaw_ctrl / heartbeat / session.
+ * Update the DuckyHome version first when adding tools.
  *
  * @copyright Copyright (c) 2021-2026 Tuya Inc. All Rights Reserved.
  *
@@ -55,36 +62,36 @@ static OPERATE_RET __ai_mcp_init(void *data)
     #endif
 
     /* Initialize filesystem (mount SD card if needed, create default files) */
-    TUYA_CALL_ERR_LOG(tool_files_fs_init());
+    TUYA_CALL_ERR_RETURN(tool_files_fs_init());
 
     /* Initialize and start cron service */
-    TUYA_CALL_ERR_LOG(cron_service_init());
-    TUYA_CALL_ERR_LOG(cron_service_start());
+    TUYA_CALL_ERR_RETURN(cron_service_init());
+    TUYA_CALL_ERR_RETURN(cron_service_start());
 
     /* Initialize and start heartbeat service */
-    TUYA_CALL_ERR_LOG(heartbeat_init());
-    TUYA_CALL_ERR_LOG(heartbeat_start());
+    TUYA_CALL_ERR_RETURN(heartbeat_init());
+    TUYA_CALL_ERR_RETURN(heartbeat_start());
 
     /* Initialize memory and session managers */
-    TUYA_CALL_ERR_LOG(memory_manager_init());
-    TUYA_CALL_ERR_LOG(session_manager_init());
+    TUYA_CALL_ERR_RETURN(memory_manager_init());
+    TUYA_CALL_ERR_RETURN(session_manager_init());
 
     /* Initialize skill loader (creates dir + installs built-in skills) */
-    TUYA_CALL_ERR_LOG(skill_loader_init());
+    TUYA_CALL_ERR_RETURN(skill_loader_init());
 
     /* Register file operation tools */
-    TUYA_CALL_ERR_LOG(tool_files_register());
+    TUYA_CALL_ERR_RETURN(tool_files_register());
 
     /* Register cron tools */
-    TUYA_CALL_ERR_LOG(tool_cron_register());
+    TUYA_CALL_ERR_RETURN(tool_cron_register());
 
     /* Register exec/system tools */
     #if defined(PLATFORM_LINUX) && (PLATFORM_LINUX == 1)
-    TUYA_CALL_ERR_LOG(tool_exec_register());
+    TUYA_CALL_ERR_RETURN(tool_exec_register());
     #endif
 
     /* Register OpenClaw/PC control tool */
-    TUYA_CALL_ERR_LOG(tool_openclaw_ctrl_register());
+    TUYA_CALL_ERR_RETURN(tool_openclaw_ctrl_register());
 
     /* Register hardware peripheral tools */
     #if defined(ENABLE_HARDWARE_MCP) && (ENABLE_HARDWARE_MCP == 1)

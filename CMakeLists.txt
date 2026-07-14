@@ -31,6 +31,7 @@ set(APP_INC
     ${APP_PATH}/skills
     ${APP_PATH}/agent
     ${APP_PATH}/ai_components/assets/include
+    ${APP_PATH}/TuyaOpen/apps/tuya.ai/your_chat_bot/src/hal
 )
 
 ########################################

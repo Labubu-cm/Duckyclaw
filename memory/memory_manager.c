@@ -34,7 +34,10 @@ static void __get_date_str(char *buf, size_t size, int days_ago)
 
     TIME_T now = tal_time_get_posix();
     if (days_ago > 0) {
-        now -= (TIME_T)days_ago * 86400;
+        /* Clamp to avoid uint32 overflow: 86400 * 49710 = 4294824000 ~ UINT32_MAX.
+         * For days_ago beyond ~136 years, just use epoch 0. */
+        TIME_T sub = (days_ago > 49710) ? now : ((TIME_T)days_ago * 86400);
+        now -= (sub > now) ? now : sub;
     }
     // TIME_T is unsigned int, so it cannot be negative
     // The check if(now < 0) is invalid because unsigned types can't be negative

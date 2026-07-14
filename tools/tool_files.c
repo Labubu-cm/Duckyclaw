@@ -67,9 +67,18 @@ static bool __validate_path(const char *path)
         }
     }
 #endif
-    /* Check for path traversal attempts: "/../", "/..", "../", ".." */
+    /* Check for path traversal attempts:
+     *   "/../"     — classic parent-directory reference anywhere in the path
+     *   "/..\0"    — trailing "/.." at end-of-string
+     *   "../"      — relative traversal at the start
+     *   ".."       — exact ".." (no directory component)
+     *
+     * Note: strstr(path, "/..") alone would false-positive on legitimate
+     * paths like "/sdcard/...filename" because "/.." matches the start of
+     * "/...".  We explicitly check that "/.." is followed by '/' or NUL. */
+    size_t path_len = strlen(path);
     if (strstr(path, "/../") != NULL ||
-        strstr(path, "/..") != NULL ||
+        (path_len >= 3 && memcmp(path + path_len - 3, "/..", 3) == 0) ||
         strncmp(path, "../", 3) == 0 ||
         strcmp(path, "..") == 0) {
         return false;
@@ -198,7 +207,6 @@ static OPERATE_RET __tool_write_file(const MCP_PROPERTY_LIST_T *properties,
     } else {
         ai_mcp_return_value_set_str(ret_val, msg);
     }
-    ai_mcp_return_value_set_str(ret_val, msg);
 
     PR_DEBUG("write_file path=%s bytes=%u", path, (unsigned)strlen(content));
     return OPRT_OK;

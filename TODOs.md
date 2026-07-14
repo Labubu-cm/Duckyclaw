@@ -19,10 +19,12 @@
 
 ## Docs TODOs
 - [x]  Free Lic Guide
-- [ ]  Tuya T5 DuckyClaw Quick Start
-- [ ]  ESP32 Ducky Claw
-- [ ]  Raspberry Pi DuckyClaw Quick Start
+- [x]  Tuya T5 DuckyClaw Quick Start → 已补充 ATK T5AI Mini 专属版 (`docs/quick-start-atk-t5ai-mini.md`)
+- [x]  ESP32-S3 DuckyClaw Quick Start (`docs/quick-start-esp32s3.md`)
+- [x]  Raspberry Pi DuckyClaw Quick Start (`docs/quick-start-rpi.md`)
+- [x]  CHANGELOG.md + VERSION file (semver)
 - [ ]  Device MCP Quick Guide
+- [x]  MCP tool skill docs — all 10 tools covered (`docs/skills/`)
 ### TuyaOpen.ai
 - [ ]  DuckyClaw Landing Page
 - [ ]  Main DuckyClaw README EN/CN

@@ -17,6 +17,7 @@
 
 #include "tal_api.h"
 #include "tal_time_service.h"
+#include "tal_mutex.h"
 #include "sys_bus.h"
 #include "cJSON.h"
 
@@ -30,7 +31,7 @@
 #define CRON_FILE       CLAW_FS_ROOT_PATH "/cron.json"
 #define CRON_FILE_MAX   8192
 #ifndef CRON_THREAD_STACK
-#define CRON_THREAD_STACK (6 * 1024)
+#define CRON_THREAD_STACK (8 * 1024)
 #endif
 
 /*
@@ -47,6 +48,7 @@
 static cron_job_t    s_jobs[CLAW_CRON_MAX_JOBS];
 static int           s_job_count   = 0;
 static THREAD_HANDLE s_cron_thread = NULL;
+static MUTEX_HANDLE  s_jobs_mutex  = NULL;   /* protects s_jobs[] + s_job_count */
 
 /***********************************************************
 ***********************function define**********************
@@ -293,12 +295,15 @@ static OPERATE_RET cron_save_jobs(void)
  */
 static void cron_process_due_jobs(void)
 {
+    tal_mutex_lock(s_jobs_mutex);
+
     bool changed = false;
 
     /* Abort if device clock is not synced yet */
     int64_t check_now = cron_now_epoch();
     PR_NOTICE("cron_now_epoch: %lld, job count: %d", (long long)check_now, s_job_count);
     if (check_now < 1000000000LL) {
+        tal_mutex_unlock(s_jobs_mutex);
         return;
     }
 
@@ -348,7 +353,11 @@ static void cron_process_due_jobs(void)
                 sys_msg_t im = {0};
                 strncpy(im.channel, SYS_CHAN_CRON, sizeof(im.channel) - 1);
                 im.content = msg;
-                (void)sys_bus_push_inbound(&im);
+                OPERATE_RET push_rt = sys_bus_push_inbound(&im);
+                if (push_rt != OPRT_OK) {
+                    PR_ERR("cron: push overdue msg failed rt=%d, dropping", push_rt);
+                    claw_free(msg);
+                }
                 /* Disable so it is not reported again on the next check */
                 job->enabled = false;
                 changed = true;
@@ -372,7 +381,11 @@ static void cron_process_due_jobs(void)
             im.content = claw_malloc(needed);
             if (im.content) {
                 snprintf(im.content, needed, fmt, job->name, job->id, job->message);
-                (void)sys_bus_push_inbound(&im);
+                OPERATE_RET push_rt = sys_bus_push_inbound(&im);
+                if (push_rt != OPRT_OK) {
+                    PR_ERR("cron: push firing msg failed rt=%d, dropping", push_rt);
+                    claw_free(im.content);
+                }
             } else {
                 PR_ERR("cron: malloc failed for job '%s'", job->name);
             }
@@ -400,6 +413,8 @@ static void cron_process_due_jobs(void)
     if (changed) {
         (void)cron_save_jobs();
     }
+
+    tal_mutex_unlock(s_jobs_mutex);
 }
 
 /**
@@ -419,6 +434,11 @@ static void cron_task_main(void *arg)
 
 OPERATE_RET cron_service_init(void)
 {
+    OPERATE_RET rt = tal_mutex_create_init(&s_jobs_mutex);
+    if (rt != OPRT_OK) {
+        PR_ERR("cron: failed to create jobs mutex: %d", rt);
+        return rt;
+    }
     return cron_load_jobs();
 }
 
@@ -475,8 +495,11 @@ OPERATE_RET cron_add_job(cron_job_t *job)
         return OPRT_INVALID_PARM;
     }
 
+    tal_mutex_lock(s_jobs_mutex);
+
     if (s_job_count >= CLAW_CRON_MAX_JOBS) {
         PR_WARN("Max cron jobs reached (%d)", CLAW_CRON_MAX_JOBS);
+        tal_mutex_unlock(s_jobs_mutex);
         return OPRT_COM_ERROR;
     }
 
@@ -491,6 +514,8 @@ OPERATE_RET cron_add_job(cron_job_t *job)
 
     (void)cron_save_jobs();
 
+    tal_mutex_unlock(s_jobs_mutex);
+
     PR_INFO("Added cron job: %s (%s) kind=%s next=%lld",
             job->name, job->id,
             job->kind == CRON_KIND_EVERY ? "every" : "at",
@@ -504,6 +529,8 @@ OPERATE_RET cron_remove_job(const char *job_id)
         return OPRT_INVALID_PARM;
     }
 
+    tal_mutex_lock(s_jobs_mutex);
+
     for (int i = 0; i < s_job_count; i++) {
         if (strcmp(s_jobs[i].id, job_id) == 0) {
             for (int j = i; j < s_job_count - 1; j++) {
@@ -511,19 +538,23 @@ OPERATE_RET cron_remove_job(const char *job_id)
             }
             s_job_count--;
             (void)cron_save_jobs();
+            tal_mutex_unlock(s_jobs_mutex);
             return OPRT_OK;
         }
     }
 
+    tal_mutex_unlock(s_jobs_mutex);
     return OPRT_NOT_FOUND;
 }
 
 void cron_list_jobs(const cron_job_t **jobs, int *count)
 {
+    tal_mutex_lock(s_jobs_mutex);
     if (jobs) {
         *jobs = s_jobs;
     }
     if (count) {
         *count = s_job_count;
     }
+    tal_mutex_unlock(s_jobs_mutex);
 }

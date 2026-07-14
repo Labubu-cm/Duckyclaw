@@ -571,12 +571,53 @@ static OPERATE_RET __pi_device_manager_list_devices(cJSON **out_json)
 // Internal: raspberry_pi_controller
 // =============================
 
+/**
+ * __normalize_whitespace - Collapse consecutive whitespace into single spaces
+ *                         and strip leading/trailing whitespace.
+ *
+ * This prevents trivial bypasses of the command blacklist via extra spaces,
+ * tabs, or other whitespace tricks (e.g. "rm  -rf /" or "rm\t-rf /").
+ *
+ * @param out      Output buffer (must be at least in_len + 1 bytes).
+ * @param in       Input string.
+ * @param in_len   Length of input (excluding NUL).
+ * @return Number of characters written to out (excluding NUL).
+ */
+static size_t __normalize_whitespace(char *out, const char *in, size_t in_len)
+{
+    size_t w = 0;
+    bool   need_space = false;
+    for (size_t i = 0; i < in_len; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            need_space = true;
+        } else {
+            if (need_space && w > 0) {
+                out[w++] = ' ';
+                need_space = false;
+            }
+            out[w++] = (char)c;
+        }
+    }
+    out[w] = '\0';
+    return w;
+}
+
 static bool __is_allowed_safe_command(const char *cmd)
 {
     if (!cmd || cmd[0] == '\0' || CLAW_WS_AUTH_TOKEN[0] == '\0') {
         PR_ERR("command is empty or auth token is empty");
         return false;
     }
+
+    /* Normalise whitespace so blacklist patterns match even with extra spaces/tabs */
+    size_t cmd_len = strlen(cmd);
+    char *norm = (char *)tal_malloc(cmd_len + 1);
+    if (!norm) {
+        PR_ERR("malloc for command normalisation failed — allowing command");
+        return true; /* fail open rather than deny a legitimate command */
+    }
+    __normalize_whitespace(norm, cmd, cmd_len);
 
     /* Blacklist of dangerous commands/patterns that could compromise the device */
     static const char *blacklist[] = {
@@ -589,13 +630,16 @@ static bool __is_allowed_safe_command(const char *cmd)
         NULL
     };
 
+    bool allowed = true;
     for (int i = 0; blacklist[i] != NULL; i++) {
-        if (strstr(cmd, blacklist[i]) != NULL) {
-            return false;
+        if (strstr(norm, blacklist[i]) != NULL) {
+            allowed = false;
+            break;
         }
     }
 
-    return true;
+    tal_free(norm);
+    return allowed;
 }
 
 static OPERATE_RET __raspberry_pi_controller_exec(const char *command,

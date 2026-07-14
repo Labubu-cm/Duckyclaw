@@ -20,6 +20,7 @@
 #include "channels/qqbot_channel.h"
 #include "ws_server.h"
 #include <stdatomic.h>
+#include "tool_smart_home.h"
 
 /***********************************************************
 ************************macro define************************
@@ -45,7 +46,7 @@
 ***********************************************************/
 static THREAD_HANDLE s_bridge_thd = NULL;
 
-static char *s_channel = NULL;
+static const char *s_channel = NULL;  /* points to string literals — must be const */
 static char s_chat_id[96] = {0};
 
 /***********************************************************
@@ -88,7 +89,7 @@ void app_im_set_target(const char *channel, const char *chat_id)
     const char *mapped_channel = __app_im_map_channel(channel);
 
     if (mapped_channel) {
-        s_channel = (char *)mapped_channel;
+        s_channel = mapped_channel;
     }
 
     if (!chat_id || chat_id[0] == '\0') {
@@ -351,4 +352,23 @@ static OPERATE_RET app_im_bot_send_message_to(const char *channel,
 OPERATE_RET app_im_bot_send_message(const char *message)
 {
     return app_im_bot_send_message_to(NULL, NULL, message);
+}
+
+/* ---------------------------------------------------------------------------
+ * smart_home_on_device_changed — called by tool_smart_home.c after each
+ * device state change. Stub that logs the event.
+ * Full implementation should map device enum → DP ID → tuya_iot_dp_obj_report().
+ * --------------------------------------------------------------------------- */
+void smart_home_on_device_changed(SMART_HOME_DEV_E device)
+{
+    const char *name = "unknown";
+    switch (device) {
+        case SMART_HOME_DEV_LIGHT_LIVING:  name = "light_living";  break;
+        case SMART_HOME_DEV_LIGHT_BEDROOM: name = "light_bedroom"; break;
+        case SMART_HOME_DEV_COLOR_BULB_RGB:name = "color_bulb_rgb";break;
+        case SMART_HOME_DEV_CURTAIN:       name = "curtain";       break;
+        case SMART_HOME_DEV_DOORBELL:      name = "doorbell";      break;
+        default: break;
+    }
+    PR_NOTICE("[SMART_HOME] device changed: %s (%d)", name, (int)device);
 }

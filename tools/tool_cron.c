@@ -48,7 +48,21 @@ static void __to_local_tm(int64_t epoch, POSIX_TM_S *tm_out,
                           char *tz_label_buf, size_t tz_label_size)
 {
     memset(tm_out, 0, sizeof(*tm_out));
-    tal_time_get_local_time_custom((TIME_T)epoch, tm_out);
+
+    /* TIME_T is uint32_t (unsigned int).  Clamp int64_t epoch to avoid
+     * truncation undefined for values > UINT32_MAX (year ~2106) or < 0.
+     * A clamp to 0 tells the SDK to use the current time. */
+    TIME_T t;
+    if (epoch < 0) {
+        t = 0;
+    } else if (epoch > (int64_t)UINT32_MAX) {
+        PR_WARN("__to_local_tm: epoch %lld exceeds TIME_T range, clamping", (long long)epoch);
+        t = (TIME_T)UINT32_MAX;
+    } else {
+        t = (TIME_T)epoch;
+    }
+
+    tal_time_get_local_time_custom(t, tm_out);
 
     int tz_sec = 0;
     tal_time_get_time_zone_seconds(&tz_sec);

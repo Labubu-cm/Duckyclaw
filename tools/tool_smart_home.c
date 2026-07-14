@@ -28,6 +28,7 @@
 #endif
 
 #include "tal_api.h"
+#include "tal_mutex.h"
 #include "tkl_gpio.h"
 #include "tkl_pwm.h"
 
@@ -81,6 +82,20 @@
 
 static SMART_HOME_STATE_T s_state = {0};
 
+/* Mutex for s_state — accessed from both MCP tool handler and DP report
+ * (MQTT callback) threads.  Created in tool_smart_home_register(). */
+static MUTEX_HANDLE        s_state_mutex   = NULL;
+
+/* PWM init tracking: avoid re-initializing already-running channels.
+ * tkl_pwm_init() may fail if called on a channel that's already active. */
+static bool s_pwm_initialized[12] = {false};  /* T5 has up to 12 PWM ports */
+
+/* GPIO init tracking: __gpio_write calls tkl_gpio_init every time without
+ * checking whether the pin is already configured.  Re-initialising a pin
+ * that is already set up is redundant (and may fail on some platforms). */
+#define GPIO_TRACK_MAX  48
+static bool s_gpio_initialized[GPIO_TRACK_MAX] = {false};
+
 /* ================================================================
  *  Internal helpers — property access
  * ================================================================ */
@@ -107,23 +122,35 @@ static const char *__get_str_prop(const MCP_PROPERTY_LIST_T *props,
 
 /**
  * @brief Configure a pin as push-pull output and drive it HIGH or LOW.
+ *
+ * Only calls tkl_gpio_init on the first use of each pin; subsequent calls
+ * skip init and just write the new level.  This avoids redundant hardware
+ * re-configuration and matches the guard pattern used by __pwm_init_and_start.
  */
 static OPERATE_RET __gpio_write(int pin, bool high)
 {
-    TUYA_GPIO_BASE_CFG_T cfg = {
-        .mode   = TUYA_GPIO_PUSH_PULL,
-        .direct = TUYA_GPIO_OUTPUT,
-        .level  = high ? TUYA_GPIO_LEVEL_HIGH : TUYA_GPIO_LEVEL_LOW,
-    };
-
-    OPERATE_RET rt = tkl_gpio_init((TUYA_GPIO_NUM_E)pin, &cfg);
-    if (rt != OPRT_OK) {
-        PR_ERR("[SMART_HOME] gpio_init P%d failed, code %d", pin, rt);
-        return rt;
+    if (pin < 0 || pin >= GPIO_TRACK_MAX) {
+        PR_ERR("[SMART_HOME] gpio pin %d out of range (max %d)", pin, GPIO_TRACK_MAX - 1);
+        return OPRT_INVALID_PARM;
     }
 
-    rt = tkl_gpio_write((TUYA_GPIO_NUM_E)pin,
-                        high ? TUYA_GPIO_LEVEL_HIGH : TUYA_GPIO_LEVEL_LOW);
+    if (!s_gpio_initialized[pin]) {
+        TUYA_GPIO_BASE_CFG_T cfg = {
+            .mode   = TUYA_GPIO_PUSH_PULL,
+            .direct = TUYA_GPIO_OUTPUT,
+            .level  = high ? TUYA_GPIO_LEVEL_HIGH : TUYA_GPIO_LEVEL_LOW,
+        };
+
+        OPERATE_RET rt = tkl_gpio_init((TUYA_GPIO_NUM_E)pin, &cfg);
+        if (rt != OPRT_OK) {
+            PR_ERR("[SMART_HOME] gpio_init P%d failed, code %d", pin, rt);
+            return rt;
+        }
+        s_gpio_initialized[pin] = true;
+    }
+
+    OPERATE_RET rt = tkl_gpio_write((TUYA_GPIO_NUM_E)pin,
+                                    high ? TUYA_GPIO_LEVEL_HIGH : TUYA_GPIO_LEVEL_LOW);
     if (rt != OPRT_OK) {
         PR_ERR("[SMART_HOME] gpio_write P%d failed, code %d", pin, rt);
     }
@@ -135,8 +162,22 @@ static OPERATE_RET __gpio_write(int pin, bool high)
  * ================================================================ */
 
 /**
+ * @brief Check whether a PWM port number is valid (0–11).
+ */
+static bool __pwm_port_valid(int port)
+{
+    if (port < 0 || port >= (int)(sizeof(s_pwm_initialized) / sizeof(s_pwm_initialized[0]))) {
+        PR_ERR("[SMART_HOME] pwm port %d out of range (max %d)",
+               port, (int)(sizeof(s_pwm_initialized) / sizeof(s_pwm_initialized[0])) - 1);
+        return false;
+    }
+    return true;
+}
+
+/**
  * @brief Initialise a PWM channel with given frequency and duty,
- *        then start output.
+ *        then start output.  Skips tkl_pwm_init() if the port
+ *        was already initialized (avoids driver errors on re-init).
  *
  * @param port     PWM port number (0–11 on T5)
  * @param freq_hz  Frequency in Hz
@@ -145,18 +186,34 @@ static OPERATE_RET __gpio_write(int pin, bool high)
  */
 static OPERATE_RET __pwm_init_and_start(int port, uint32_t freq_hz, uint32_t duty)
 {
-    TUYA_PWM_BASE_CFG_T cfg = {
-        .duty       = duty,
-        .cycle      = PWM_CYCLE,
-        .frequency  = freq_hz,
-        .polarity   = TUYA_PWM_POSITIVE,
-        .count_mode = TUYA_PWM_CNT_UP,
-    };
+    OPERATE_RET rt = OPRT_OK;
 
-    OPERATE_RET rt = tkl_pwm_init((TUYA_PWM_NUM_E)port, &cfg);
-    if (rt != OPRT_OK) {
-        PR_ERR("[SMART_HOME] pwm_init port %d failed, code %d", port, rt);
-        return rt;
+    if (!__pwm_port_valid(port)) {
+        return OPRT_INVALID_PARM;
+    }
+
+    if (!s_pwm_initialized[port]) {
+        TUYA_PWM_BASE_CFG_T cfg = {
+            .duty       = duty,
+            .cycle      = PWM_CYCLE,
+            .frequency  = freq_hz,
+            .polarity   = TUYA_PWM_POSITIVE,
+            .count_mode = TUYA_PWM_CNT_UP,
+        };
+
+        rt = tkl_pwm_init((TUYA_PWM_NUM_E)port, &cfg);
+        if (rt != OPRT_OK) {
+            PR_ERR("[SMART_HOME] pwm_init port %d failed, code %d", port, rt);
+            return rt;
+        }
+        s_pwm_initialized[port] = true;
+    } else {
+        /* Already running — just update duty for the new value */
+        rt = tkl_pwm_duty_set((TUYA_PWM_NUM_E)port, duty);
+        if (rt != OPRT_OK) {
+            PR_ERR("[SMART_HOME] pwm_duty_set port %d failed, code %d", port, rt);
+            return rt;
+        }
     }
 
     rt = tkl_pwm_start((TUYA_PWM_NUM_E)port);
@@ -171,6 +228,9 @@ static OPERATE_RET __pwm_init_and_start(int port, uint32_t freq_hz, uint32_t dut
  */
 static OPERATE_RET __pwm_update_duty(int port, uint32_t duty)
 {
+    if (!__pwm_port_valid(port)) {
+        return OPRT_INVALID_PARM;
+    }
     OPERATE_RET rt = tkl_pwm_duty_set((TUYA_PWM_NUM_E)port, duty);
     if (rt != OPRT_OK) {
         PR_ERR("[SMART_HOME] pwm_duty_set port %d failed, code %d", port, rt);
@@ -183,8 +243,56 @@ static OPERATE_RET __pwm_update_duty(int port, uint32_t duty)
  */
 static void __pwm_stop(int port)
 {
+    if (!__pwm_port_valid(port)) {
+        return;
+    }
     tkl_pwm_stop((TUYA_PWM_NUM_E)port);
     tkl_pwm_deinit((TUYA_PWM_NUM_E)port);
+    s_pwm_initialized[port] = false;
+}
+
+/**
+ * @brief Force a former PWM pin back to push-pull GPIO output.
+ *
+ * A 0% PWM duty is not used as the final OFF state: on T5 a stopped or
+ * reconfigured PWM channel can leave its pin at the last driven level.
+ * Reinitialising the pin as GPIO guarantees a stable inactive LOW level.
+ */
+static OPERATE_RET __pwm_pin_force_low(int pin)
+{
+    if (pin < 0 || pin >= GPIO_TRACK_MAX) {
+        return OPRT_INVALID_PARM;
+    }
+
+    /* PWM init changes the pin mux, so the GPIO init cache is no longer valid. */
+    (void)tkl_gpio_deinit((TUYA_GPIO_NUM_E)pin);
+    s_gpio_initialized[pin] = false;
+    return __gpio_write(pin, false);
+}
+
+/**
+ * @brief Completely disable the RGB output and force all three pins LOW.
+ */
+static OPERATE_RET __color_bulb_hw_off(void)
+{
+    OPERATE_RET first_err = OPRT_OK;
+    OPERATE_RET rt;
+
+    __pwm_stop(PWM_PORT_COLOR_R);
+    __pwm_stop(PWM_PORT_COLOR_G);
+    __pwm_stop(PWM_PORT_COLOR_B);
+
+    rt = __pwm_pin_force_low(PIN_COLOR_BULB_R);
+    if (rt != OPRT_OK && first_err == OPRT_OK) first_err = rt;
+    rt = __pwm_pin_force_low(PIN_COLOR_BULB_G);
+    if (rt != OPRT_OK && first_err == OPRT_OK) first_err = rt;
+    rt = __pwm_pin_force_low(PIN_COLOR_BULB_B);
+    if (rt != OPRT_OK && first_err == OPRT_OK) first_err = rt;
+
+    if (first_err != OPRT_OK) {
+        PR_ERR("[SMART_HOME] color_bulb: force-off failed (rt=%d)", first_err);
+    }
+    return first_err;
 }
 
 /* ================================================================
@@ -193,36 +301,70 @@ static void __pwm_stop(int port)
 
 /* --- Living room light (GPIO P16) --- */
 
-void smart_home_set_light_living(bool on)
+OPERATE_RET smart_home_set_light_living(bool on)
 {
     PR_NOTICE("[SMART_HOME] light_living → %s", on ? "ON" : "OFF");
-    __gpio_write(PIN_LIGHT_LIVING, on);
+    OPERATE_RET rt = __gpio_write(PIN_LIGHT_LIVING, on);
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] light_living: gpio write failed (rt=%d)", rt);
+        return rt;
+    }
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
     s_state.light_living_on = on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
 }
 
-static void __toggle_light_living(void)
+static OPERATE_RET __toggle_light_living(void)
 {
-    smart_home_set_light_living(!s_state.light_living_on);
+    bool was_on;
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    was_on = s_state.light_living_on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return smart_home_set_light_living(!was_on);
 }
 
 /* --- Bedroom light (GPIO P14) --- */
 
-void smart_home_set_light_bedroom(bool on)
+OPERATE_RET smart_home_set_light_bedroom(bool on)
 {
     PR_NOTICE("[SMART_HOME] light_bedroom → %s", on ? "ON" : "OFF");
-    __gpio_write(PIN_LIGHT_BEDROOM, on);
+    OPERATE_RET rt = __gpio_write(PIN_LIGHT_BEDROOM, on);
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] light_bedroom: gpio write failed (rt=%d)", rt);
+        return rt;
+    }
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
     s_state.light_bedroom_on = on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
 }
 
-static void __toggle_light_bedroom(void)
+static OPERATE_RET __toggle_light_bedroom(void)
 {
-    smart_home_set_light_bedroom(!s_state.light_bedroom_on);
+    bool was_on;
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    was_on = s_state.light_bedroom_on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return smart_home_set_light_bedroom(!was_on);
 }
 
 /* --- Color bulb (3-channel PWM) --- */
 
-void smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b)
+OPERATE_RET smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
+    /* Treat black as a real hardware shutdown.  Merely setting all PWM duties
+     * to zero can leave one T5 PWM output at its previous active level. */
+    if (r == 0 && g == 0 && b == 0) {
+        OPERATE_RET rt = __color_bulb_hw_off();
+        if (rt != OPRT_OK) return rt;
+
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        s_state.color_bulb_on = false;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        return OPRT_OK;
+    }
+
     uint32_t duty_r = (uint32_t)r * PWM_CYCLE / 255;
     uint32_t duty_g = (uint32_t)g * PWM_CYCLE / 255;
     uint32_t duty_b = (uint32_t)b * PWM_CYCLE / 255;
@@ -230,38 +372,55 @@ void smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b)
     PR_NOTICE("[SMART_HOME] color_bulb → R=%d G=%d B=%d  (duty: %d/%d/%d)",
               r, g, b, duty_r, duty_g, duty_b);
 
-    /* Init + start all three channels at 1000 Hz */
-    __pwm_init_and_start(PWM_PORT_COLOR_R, 1000, duty_r);
-    __pwm_init_and_start(PWM_PORT_COLOR_G, 1000, duty_g);
-    __pwm_init_and_start(PWM_PORT_COLOR_B, 1000, duty_b);
+    OPERATE_RET rt;
 
-    /* Update duties (in case channels were already running) */
+    /* Init + start all three channels at 1000 Hz */
+    rt = __pwm_init_and_start(PWM_PORT_COLOR_R, 1000, duty_r);
+    if (rt != OPRT_OK) return rt;
+    rt = __pwm_init_and_start(PWM_PORT_COLOR_G, 1000, duty_g);
+    if (rt != OPRT_OK) return rt;
+    rt = __pwm_init_and_start(PWM_PORT_COLOR_B, 1000, duty_b);
+    if (rt != OPRT_OK) return rt;
+
+    /* Update duties (no-op for first call since init already set them,
+     * but ensures consistency when channels were already running). */
     __pwm_update_duty(PWM_PORT_COLOR_R, duty_r);
     __pwm_update_duty(PWM_PORT_COLOR_G, duty_g);
     __pwm_update_duty(PWM_PORT_COLOR_B, duty_b);
 
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
     s_state.color_r = r;
     s_state.color_g = g;
     s_state.color_b = b;
     s_state.color_bulb_on = (r > 0 || g > 0 || b > 0);
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
 }
 
-void smart_home_set_color_bulb(bool on)
+OPERATE_RET smart_home_set_color_bulb(bool on)
 {
     if (on) {
         /* Restore last known color, or default warm white */
-        uint8_t r = s_state.color_r > 0 ? s_state.color_r : 255;
-        uint8_t g = s_state.color_g > 0 ? s_state.color_g : 255;
-        uint8_t b = s_state.color_b > 0 ? s_state.color_b : 255;
-        smart_home_set_color_bulb_rgb(r, g, b);
+        uint8_t r, g, b;
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        r = s_state.color_r > 0 ? s_state.color_r : 255;
+        g = s_state.color_g > 0 ? s_state.color_g : 255;
+        b = s_state.color_b > 0 ? s_state.color_b : 255;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        return smart_home_set_color_bulb_rgb(r, g, b);
     } else {
-        smart_home_set_color_bulb_rgb(0, 0, 0);
+        /* Keep the last RGB values so a later ON restores the same colour. */
+        return smart_home_set_color_bulb_rgb(0, 0, 0);
     }
 }
 
-static void __toggle_color_bulb(void)
+static OPERATE_RET __toggle_color_bulb(void)
 {
-    smart_home_set_color_bulb(!s_state.color_bulb_on);
+    bool was_on;
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    was_on = s_state.color_bulb_on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return smart_home_set_color_bulb(!was_on);
 }
 
 /**
@@ -283,7 +442,13 @@ static bool __parse_rgb(const char *value, uint8_t *r, uint8_t *g, uint8_t *b)
 
     token = strtok(buf, ",");
     while (token && i < 3) {
-        vals[i++] = atoi(token);
+        char *endptr = NULL;
+        long v = strtol(token, &endptr, 10);
+        /* Reject if nothing was parsed, or trailing non-digit chars present */
+        if (endptr == token || *endptr != '\0') {
+            return false;
+        }
+        vals[i++] = (int)v;
         token = strtok(NULL, ",");
     }
 
@@ -298,7 +463,7 @@ static bool __parse_rgb(const char *value, uint8_t *r, uint8_t *g, uint8_t *b)
 
 /* --- Curtain (servo PWM at 50 Hz) --- */
 
-void smart_home_set_curtain_angle(int angle)
+OPERATE_RET smart_home_set_curtain_angle(int angle)
 {
     if (angle < 0)   angle = 0;
     if (angle > 180) angle = 180;
@@ -308,26 +473,42 @@ void smart_home_set_curtain_angle(int angle)
 
     PR_NOTICE("[SMART_HOME] curtain → %d°  (duty=%d)", angle, duty);
 
-    __pwm_init_and_start(PWM_PORT_CURTAIN, SERVO_FREQ_HZ, (uint32_t)duty);
+    OPERATE_RET rt = __pwm_init_and_start(PWM_PORT_CURTAIN, SERVO_FREQ_HZ, (uint32_t)duty);
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] curtain: pwm init failed (rt=%d)", rt);
+        return rt;
+    }
     __pwm_update_duty(PWM_PORT_CURTAIN, (uint32_t)duty);
 
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
     s_state.curtain_angle = (uint8_t)angle;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
 }
 
 /* --- Doorbell (buzzer PWM) --- */
 
-void smart_home_set_doorbell(bool on)
+OPERATE_RET smart_home_set_doorbell(bool on)
 {
     PR_NOTICE("[SMART_HOME] doorbell → %s", on ? "RINGING" : "OFF");
 
     if (on) {
         /* 50% duty at 2000 Hz */
-        __pwm_init_and_start(PWM_PORT_DOORBELL, DOORBELL_FREQ_HZ, PWM_CYCLE / 2);
+        OPERATE_RET rt = __pwm_init_and_start(PWM_PORT_DOORBELL, DOORBELL_FREQ_HZ, PWM_CYCLE / 2);
+        if (rt != OPRT_OK) {
+            PR_ERR("[SMART_HOME] doorbell: pwm init failed (rt=%d)", rt);
+            return rt;
+        }
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
         s_state.doorbell_ringing = true;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
     } else {
         __pwm_stop(PWM_PORT_DOORBELL);
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
         s_state.doorbell_ringing = false;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
     }
+    return OPRT_OK;
 }
 
 /* ================================================================
@@ -355,6 +536,7 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     const char *value  = __get_str_prop(properties, "value");
 
     char buf[RESULT_BUF];
+    OPERATE_RET hw_rt;
 
     if (!device || !action) {
         ai_mcp_return_value_set_str(ret_val,
@@ -371,15 +553,24 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     if (strcmp(device, "light_living") == 0) {
 
         if (strcmp(action, "on") == 0) {
-            smart_home_set_light_living(true);
-            snprintf(buf, sizeof(buf), "Living room light is now ON");
+            hw_rt = smart_home_set_light_living(true);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Living room light is now ON"
+                     : "error: living room light gpio failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "off") == 0) {
-            smart_home_set_light_living(false);
-            snprintf(buf, sizeof(buf), "Living room light is now OFF");
+            hw_rt = smart_home_set_light_living(false);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Living room light is now OFF"
+                     : "error: living room light gpio failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "toggle") == 0) {
-            __toggle_light_living();
-            snprintf(buf, sizeof(buf), "Living room light toggled → %s",
-                     s_state.light_living_on ? "ON" : "OFF");
+            hw_rt = __toggle_light_living();
+            if (hw_rt == OPRT_OK) {
+                snprintf(buf, sizeof(buf), "Living room light toggled → %s",
+                         s_state.light_living_on ? "ON" : "OFF");
+            } else {
+                snprintf(buf, sizeof(buf),
+                         "error: living room light toggle failed (rt=%d)", hw_rt);
+            }
         } else {
             snprintf(buf, sizeof(buf),
                      "error: unknown action '%s' for light_living. "
@@ -392,15 +583,24 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     } else if (strcmp(device, "light_bedroom") == 0) {
 
         if (strcmp(action, "on") == 0) {
-            smart_home_set_light_bedroom(true);
-            snprintf(buf, sizeof(buf), "Bedroom light is now ON");
+            hw_rt = smart_home_set_light_bedroom(true);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Bedroom light is now ON"
+                     : "error: bedroom light gpio failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "off") == 0) {
-            smart_home_set_light_bedroom(false);
-            snprintf(buf, sizeof(buf), "Bedroom light is now OFF");
+            hw_rt = smart_home_set_light_bedroom(false);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Bedroom light is now OFF"
+                     : "error: bedroom light gpio failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "toggle") == 0) {
-            __toggle_light_bedroom();
-            snprintf(buf, sizeof(buf), "Bedroom light toggled → %s",
-                     s_state.light_bedroom_on ? "ON" : "OFF");
+            hw_rt = __toggle_light_bedroom();
+            if (hw_rt == OPRT_OK) {
+                snprintf(buf, sizeof(buf), "Bedroom light toggled → %s",
+                         s_state.light_bedroom_on ? "ON" : "OFF");
+            } else {
+                snprintf(buf, sizeof(buf),
+                         "error: bedroom light toggle failed (rt=%d)", hw_rt);
+            }
         } else {
             snprintf(buf, sizeof(buf),
                      "error: unknown action '%s' for light_bedroom. "
@@ -413,17 +613,27 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     } else if (strcmp(device, "color_bulb") == 0) {
 
         if (strcmp(action, "on") == 0) {
-            smart_home_set_color_bulb(true);
+            hw_rt = smart_home_set_color_bulb(true);
             snprintf(buf, sizeof(buf),
-                     "Color bulb is now ON (R:%d G:%d B:%d)",
-                     s_state.color_r, s_state.color_g, s_state.color_b);
+                     (hw_rt == OPRT_OK)
+                         ? "Color bulb is now ON (R:%d G:%d B:%d)"
+                         : "error: color bulb on failed (rt=%d)",
+                     s_state.color_r, s_state.color_g, s_state.color_b,
+                     hw_rt);
         } else if (strcmp(action, "off") == 0) {
-            smart_home_set_color_bulb(false);
-            snprintf(buf, sizeof(buf), "Color bulb is now OFF");
+            hw_rt = smart_home_set_color_bulb(false);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Color bulb is now OFF"
+                     : "error: color bulb off failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "toggle") == 0) {
-            __toggle_color_bulb();
-            snprintf(buf, sizeof(buf), "Color bulb toggled → %s",
-                     s_state.color_bulb_on ? "ON" : "OFF");
+            hw_rt = __toggle_color_bulb();
+            if (hw_rt == OPRT_OK) {
+                snprintf(buf, sizeof(buf), "Color bulb toggled → %s",
+                         s_state.color_bulb_on ? "ON" : "OFF");
+            } else {
+                snprintf(buf, sizeof(buf),
+                         "error: color bulb toggle failed (rt=%d)", hw_rt);
+            }
         } else if (strcmp(action, "set_color") == 0) {
             if (!value) {
                 snprintf(buf, sizeof(buf),
@@ -431,9 +641,12 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
             } else {
                 uint8_t r, g, b;
                 if (__parse_rgb(value, &r, &g, &b)) {
-                    smart_home_set_color_bulb_rgb(r, g, b);
+                    hw_rt = smart_home_set_color_bulb_rgb(r, g, b);
                     snprintf(buf, sizeof(buf),
-                             "Color bulb set to (R:%d G:%d B:%d)", r, g, b);
+                             (hw_rt == OPRT_OK)
+                                 ? "Color bulb set to (R:%d G:%d B:%d)"
+                                 : "error: color bulb set_color failed (rt=%d)",
+                             r, g, b, hw_rt);
                 } else {
                     snprintf(buf, sizeof(buf),
                              "error: cannot parse color value '%s'. "
@@ -453,22 +666,34 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     } else if (strcmp(device, "curtain") == 0) {
 
         if (strcmp(action, "open") == 0) {
-            smart_home_set_curtain_angle(CURTAIN_ANGLE_OPEN);
-            snprintf(buf, sizeof(buf), "Curtain is now OPEN (180°)");
+            hw_rt = smart_home_set_curtain_angle(CURTAIN_ANGLE_OPEN);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Curtain is now OPEN (180°)"
+                     : "error: curtain open failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "close") == 0) {
-            smart_home_set_curtain_angle(CURTAIN_ANGLE_CLOSE);
-            snprintf(buf, sizeof(buf), "Curtain is now CLOSED (0°)");
+            hw_rt = smart_home_set_curtain_angle(CURTAIN_ANGLE_CLOSE);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Curtain is now CLOSED (0°)"
+                     : "error: curtain close failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "set_angle") == 0) {
             if (!value) {
                 snprintf(buf, sizeof(buf),
                          "error: 'set_angle' requires a 'value' like \"90\"");
             } else {
-                int angle = atoi(value);
-                if (angle < 0)   angle = 0;
-                if (angle > 180) angle = 180;
-                smart_home_set_curtain_angle(angle);
-                snprintf(buf, sizeof(buf),
-                         "Curtain set to %d°", angle);
+                char *endptr = NULL;
+                long angle = strtol(value, &endptr, 10);
+                if (endptr == value || *endptr != '\0') {
+                    snprintf(buf, sizeof(buf),
+                             "error: cannot parse angle '%s'. Expected integer 0-180", value);
+                } else {
+                    if (angle < 0)   angle = 0;
+                    if (angle > 180) angle = 180;
+                    hw_rt = smart_home_set_curtain_angle((int)angle);
+                    snprintf(buf, sizeof(buf),
+                             (hw_rt == OPRT_OK) ? "Curtain set to %d°"
+                             : "error: curtain set_angle failed (rt=%d)",
+                             (int)angle, hw_rt);
+                }
             }
         } else {
             snprintf(buf, sizeof(buf),
@@ -482,11 +707,15 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
     } else if (strcmp(device, "doorbell") == 0) {
 
         if (strcmp(action, "ring") == 0) {
-            smart_home_set_doorbell(true);
-            snprintf(buf, sizeof(buf), "Doorbell is RINGING 🛎️");
+            hw_rt = smart_home_set_doorbell(true);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Doorbell is RINGING 🛎️"
+                     : "error: doorbell ring failed (rt=%d)", hw_rt);
         } else if (strcmp(action, "stop") == 0) {
-            smart_home_set_doorbell(false);
-            snprintf(buf, sizeof(buf), "Doorbell stopped");
+            hw_rt = smart_home_set_doorbell(false);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Doorbell stopped"
+                     : "error: doorbell stop failed (rt=%d)", hw_rt);
         } else {
             snprintf(buf, sizeof(buf),
                      "error: unknown action '%s' for doorbell. "
@@ -552,8 +781,23 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
                                              void *user_data)
 {
     char buf[RESULT_BUF];
+    bool light_living_on, light_bedroom_on, color_bulb_on;
+    bool doorbell_ringing;
+    uint8_t color_r, color_g, color_b, curtain_angle;
 
     PR_NOTICE("[SMART_HOME] status query");
+
+    /* Snapshot under lock so all fields are consistent */
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    light_living_on  = s_state.light_living_on;
+    light_bedroom_on = s_state.light_bedroom_on;
+    color_bulb_on    = s_state.color_bulb_on;
+    color_r          = s_state.color_r;
+    color_g          = s_state.color_g;
+    color_b          = s_state.color_b;
+    curtain_angle    = s_state.curtain_angle;
+    doorbell_ringing = s_state.doorbell_ringing;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
 
     snprintf(buf, sizeof(buf),
              "Living room light: %s | "
@@ -561,12 +805,12 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
              "Color bulb: %s (R:%d G:%d B:%d) | "
              "Curtain: %d° | "
              "Doorbell: %s",
-             s_state.light_living_on  ? "ON" : "OFF",
-             s_state.light_bedroom_on ? "ON" : "OFF",
-             s_state.color_bulb_on    ? "ON" : "OFF",
-             s_state.color_r, s_state.color_g, s_state.color_b,
-             s_state.curtain_angle,
-             s_state.doorbell_ringing ? "RINGING" : "OFF");
+             light_living_on  ? "ON" : "OFF",
+             light_bedroom_on ? "ON" : "OFF",
+             color_bulb_on    ? "ON" : "OFF",
+             color_r, color_g, color_b,
+             curtain_angle,
+             doorbell_ringing ? "RINGING" : "OFF");
 
     ai_mcp_return_value_set_str(ret_val, buf);
     return OPRT_OK;
@@ -579,7 +823,9 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
 void smart_home_get_state(SMART_HOME_STATE_T *out)
 {
     if (out) {
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
         *out = s_state;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
     }
 }
 
@@ -595,6 +841,15 @@ void smart_home_get_state(SMART_HOME_STATE_T *out)
 OPERATE_RET tool_smart_home_register(void)
 {
     OPERATE_RET rt = OPRT_OK;
+
+    /* Create state mutex (first call only) */
+    if (!s_state_mutex) {
+        rt = tal_mutex_create_init(&s_state_mutex);
+        if (rt != OPRT_OK) {
+            PR_ERR("[SMART_HOME] mutex init failed: %d", rt);
+            return rt;
+        }
+    }
 
     /* smart_home_control */
     TUYA_CALL_ERR_RETURN(

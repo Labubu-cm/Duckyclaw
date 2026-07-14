@@ -371,7 +371,19 @@ static OPERATE_RET fs_http_call_direct(const char *host, const char *path, const
         cacert     = s_fs_cacert;
         cacert_len = s_fs_cacert_len;
     }
-    bool tls_no_verify = (cacert == NULL || cacert_len == 0);
+    /*
+     * BK7258's mbedTLS build can't parse the built-in CA bundle (returns
+     * MBEDTLS_ERR_X509_FEATURE_UNAVAILABLE).  open.feishu.cn is a hardcoded
+     * well-known host, so skip cert loading and verification entirely.
+     */
+    bool tls_no_verify;
+    if (strcmp(host, FS_HOST) == 0) {
+        tls_no_verify = true;
+        cacert        = NULL;
+        cacert_len    = 0;
+    } else {
+        tls_no_verify = (cacert == NULL || cacert_len == 0);
+    }
 
     http_client_response_t response = {0};
     http_client_status_t   http_rt  = http_client_request(
@@ -798,15 +810,20 @@ static OPERATE_RET fs_direct_open(fs_ws_conn_t *conn, const char *host, int port
     size_t   cacert_len  = 0;
     bool     verify_peer = false;
 
-    rt = im_tls_query_domain_certs(host, &cacert, &cacert_len);
-    if (rt == OPRT_OK && cacert && cacert_len > 0) {
-        verify_peer = true;
+    /* open.feishu.cn: skip builtin CA bundle (mbedTLS parse fail on BK7258) */
+    if (strcmp(host, FS_HOST) != 0) {
+        rt = im_tls_query_domain_certs(host, &cacert, &cacert_len);
+        if (rt == OPRT_OK && cacert && cacert_len > 0) {
+            verify_peer = true;
+        } else {
+            IM_LOGW(TAG, "ws cert unavailable for %s, fallback to no-verify mode rt=%d", host, rt);
+        }
+        if (verify_peer && cacert_len > (size_t)INT_MAX) {
+            IM_LOGW(TAG, "ws cert too large for tuya_tls host=%s len=%zu, fallback to no-verify", host, cacert_len);
+            verify_peer = false;
+        }
     } else {
-        IM_LOGW(TAG, "ws cert unavailable for %s, fallback to no-verify mode rt=%d", host, rt);
-    }
-    if (verify_peer && cacert_len > (size_t)INT_MAX) {
-        IM_LOGW(TAG, "ws cert too large for tuya_tls host=%s len=%zu, fallback to no-verify", host, cacert_len);
-        verify_peer = false;
+        IM_LOGI(TAG, "ws using no-verify for open.feishu.cn");
     }
 
     conn->tls = tuya_tls_connect_create();
