@@ -44,6 +44,18 @@ void agent_loop_set_last_response(const char *text);
 void agent_loop_notify_turn_done(void);
 
 /**
+ * @brief Cancel the active turn when newer user input arrives.
+ * @return none
+ */
+void agent_loop_cancel_current_turn(void);
+
+/**
+ * @brief Check whether the active turn has been cancelled.
+ * @return true when the current turn must be discarded
+ */
+bool agent_loop_turn_cancelled(void);
+
+/**
  * agent_loop_in_tool_loop - Returns true while the inner tool loop is active.
  *
  * Used by ducky_claw_chat.c to suppress intermediate IM flushes during

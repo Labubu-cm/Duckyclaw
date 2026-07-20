@@ -32,6 +32,11 @@
 #include "tkl_gpio.h"
 #include "tkl_pwm.h"
 
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+#include "smart_home_protocol.h"
+#include "smart_home_transport_udp.h"
+#endif
+
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,6 +80,11 @@
 
 /* --- PWM full-scale --- */
 #define PWM_CYCLE             10000    /* 0-10000 = 0-100% duty           */
+
+/* Air-conditioner fan. UDP is the normal backend; P32 PWM is a fallback. */
+#define PWM_PORT_AIR_CONDITIONER       2
+#define AIR_CONDITIONER_PWM_HZ     20000
+#define AIR_CONDITIONER_DEFAULT_SPEED 60
 
 /* ================================================================
  *  Device state (struct defined in tool_smart_home.h)
@@ -184,7 +194,7 @@ static bool __pwm_port_valid(int port)
  * @param duty     Duty cycle (0–10000)
  * @return OPRT_OK on success
  */
-static OPERATE_RET __pwm_init_and_start(int port, uint32_t freq_hz, uint32_t duty)
+static OPERATE_RET __attribute__((unused)) __pwm_init_and_start(int port, uint32_t freq_hz, uint32_t duty)
 {
     OPERATE_RET rt = OPRT_OK;
 
@@ -226,7 +236,7 @@ static OPERATE_RET __pwm_init_and_start(int port, uint32_t freq_hz, uint32_t dut
 /**
  * @brief Update duty cycle of a running PWM channel.
  */
-static OPERATE_RET __pwm_update_duty(int port, uint32_t duty)
+static OPERATE_RET __attribute__((unused)) __pwm_update_duty(int port, uint32_t duty)
 {
     if (!__pwm_port_valid(port)) {
         return OPRT_INVALID_PARM;
@@ -273,7 +283,7 @@ static OPERATE_RET __pwm_pin_force_low(int pin)
 /**
  * @brief Completely disable the RGB output and force all three pins LOW.
  */
-static OPERATE_RET __color_bulb_hw_off(void)
+static OPERATE_RET __attribute__((unused)) __color_bulb_hw_off(void)
 {
     OPERATE_RET first_err = OPRT_OK;
     OPERATE_RET rt;
@@ -304,7 +314,13 @@ static OPERATE_RET __color_bulb_hw_off(void)
 OPERATE_RET smart_home_set_light_living(bool on)
 {
     PR_NOTICE("[SMART_HOME] light_living → %s", on ? "ON" : "OFF");
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_LIGHT_LIVING,
+                                             on ? HOME_ACTION_ON : HOME_ACTION_OFF,
+                                             0, NULL, NULL);
+#else
     OPERATE_RET rt = __gpio_write(PIN_LIGHT_LIVING, on);
+#endif
     if (rt != OPRT_OK) {
         PR_ERR("[SMART_HOME] light_living: gpio write failed (rt=%d)", rt);
         return rt;
@@ -329,7 +345,13 @@ static OPERATE_RET __toggle_light_living(void)
 OPERATE_RET smart_home_set_light_bedroom(bool on)
 {
     PR_NOTICE("[SMART_HOME] light_bedroom → %s", on ? "ON" : "OFF");
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_LIGHT_BEDROOM,
+                                             on ? HOME_ACTION_ON : HOME_ACTION_OFF,
+                                             0, NULL, NULL);
+#else
     OPERATE_RET rt = __gpio_write(PIN_LIGHT_BEDROOM, on);
+#endif
     if (rt != OPRT_OK) {
         PR_ERR("[SMART_HOME] light_bedroom: gpio write failed (rt=%d)", rt);
         return rt;
@@ -353,6 +375,26 @@ static OPERATE_RET __toggle_light_bedroom(void)
 
 OPERATE_RET smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b)
 {
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_COLOR_BULB,
+                                             HOME_ACTION_SET_COLOR,
+                                             home_proto_pack_rgb(r, g, b),
+                                             NULL, NULL);
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] color_bulb: wireless control failed (rt=%d)", rt);
+        return rt;
+    }
+
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    if (r != 0 || g != 0 || b != 0) {
+        s_state.color_r = r;
+        s_state.color_g = g;
+        s_state.color_b = b;
+    }
+    s_state.color_bulb_on = (r > 0 || g > 0 || b > 0);
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
+#else
     /* Treat black as a real hardware shutdown.  Merely setting all PWM duties
      * to zero can leave one T5 PWM output at its previous active level. */
     if (r == 0 && g == 0 && b == 0) {
@@ -395,6 +437,7 @@ OPERATE_RET smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b)
     s_state.color_bulb_on = (r > 0 || g > 0 || b > 0);
     if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
     return OPRT_OK;
+#endif
 }
 
 OPERATE_RET smart_home_set_color_bulb(bool on)
@@ -473,12 +516,20 @@ OPERATE_RET smart_home_set_curtain_angle(int angle)
 
     PR_NOTICE("[SMART_HOME] curtain → %d°  (duty=%d)", angle, duty);
 
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_CURTAIN,
+                                             HOME_ACTION_SET_ANGLE,
+                                             (uint32_t)angle, NULL, NULL);
+#else
     OPERATE_RET rt = __pwm_init_and_start(PWM_PORT_CURTAIN, SERVO_FREQ_HZ, (uint32_t)duty);
+#endif
     if (rt != OPRT_OK) {
         PR_ERR("[SMART_HOME] curtain: pwm init failed (rt=%d)", rt);
         return rt;
     }
+#if !defined(SMART_HOME_BACKEND_UDP) || (SMART_HOME_BACKEND_UDP != 1)
     __pwm_update_duty(PWM_PORT_CURTAIN, (uint32_t)duty);
+#endif
 
     if (s_state_mutex) tal_mutex_lock(s_state_mutex);
     s_state.curtain_angle = (uint8_t)angle;
@@ -486,10 +537,71 @@ OPERATE_RET smart_home_set_curtain_angle(int angle)
     return OPRT_OK;
 }
 
+/* --- Air-conditioner (DC motor fan, 0-100% PWM) --- */
+
+OPERATE_RET smart_home_set_air_conditioner_speed(int speed_percent)
+{
+    if (speed_percent < 0) speed_percent = 0;
+    if (speed_percent > 100) speed_percent = 100;
+
+    PR_NOTICE("[SMART_HOME] air conditioner fan -> %d%%", speed_percent);
+
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_AIR_CONDITIONER,
+                                             HOME_ACTION_SET_SPEED,
+                                             (uint32_t)speed_percent, NULL, NULL);
+#else
+    OPERATE_RET rt = OPRT_OK;
+    if (speed_percent == 0) {
+        __pwm_stop(PWM_PORT_AIR_CONDITIONER);
+    } else {
+        uint32_t duty = (uint32_t)speed_percent * PWM_CYCLE / 100u;
+        rt = __pwm_init_and_start(PWM_PORT_AIR_CONDITIONER,
+                                  AIR_CONDITIONER_PWM_HZ, duty);
+        if (rt == OPRT_OK) __pwm_update_duty(PWM_PORT_AIR_CONDITIONER, duty);
+    }
+#endif
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] air conditioner motor failed (rt=%d)", rt);
+        return rt;
+    }
+
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    s_state.air_conditioner_on = (speed_percent > 0);
+    s_state.air_conditioner_speed = (uint8_t)speed_percent;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
+}
+
+OPERATE_RET smart_home_set_air_conditioner(bool on)
+{
+    int speed = 0;
+    if (on) {
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        speed = s_state.air_conditioner_speed;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        if (speed <= 0) speed = AIR_CONDITIONER_DEFAULT_SPEED;
+    }
+    return smart_home_set_air_conditioner_speed(speed);
+}
+
 /* --- Doorbell (buzzer PWM) --- */
 
 OPERATE_RET smart_home_set_doorbell(bool on)
 {
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    OPERATE_RET rt = smart_home_udp_command(HOME_DEVICE_DOORBELL,
+                                             on ? HOME_ACTION_RING : HOME_ACTION_STOP,
+                                             0, NULL, NULL);
+    if (rt != OPRT_OK) {
+        PR_ERR("[SMART_HOME] doorbell is not installed on the wireless receiver (rt=%d)", rt);
+        return rt;
+    }
+    if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+    s_state.doorbell_ringing = on;
+    if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+    return OPRT_OK;
+#else
     PR_NOTICE("[SMART_HOME] doorbell → %s", on ? "RINGING" : "OFF");
 
     if (on) {
@@ -509,11 +621,58 @@ OPERATE_RET smart_home_set_doorbell(bool on)
         if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
     }
     return OPRT_OK;
+#endif
 }
 
 /* ================================================================
  *  MCP tool callbacks
  * ================================================================ */
+
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+static void __sync_wireless_state(void)
+{
+    uint32_t value;
+    bool any_success = false;
+
+    if (smart_home_udp_query(HOME_DEVICE_LIGHT_LIVING, &value) == OPRT_OK) {
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        s_state.light_living_on = (value != 0);
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        any_success = true;
+    }
+    if (smart_home_udp_query(HOME_DEVICE_LIGHT_BEDROOM, &value) == OPRT_OK) {
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        s_state.light_bedroom_on = (value != 0);
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        any_success = true;
+    }
+    if (smart_home_udp_query(HOME_DEVICE_COLOR_BULB, &value) == OPRT_OK) {
+        uint8_t r, g, b;
+        home_proto_unpack_rgb(value, &r, &g, &b);
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        s_state.color_bulb_on = (r != 0 || g != 0 || b != 0);
+        if (s_state.color_bulb_on) {
+            s_state.color_r = r;
+            s_state.color_g = g;
+            s_state.color_b = b;
+        }
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        any_success = true;
+    }
+    if (smart_home_udp_query(HOME_DEVICE_AIR_CONDITIONER, &value) == OPRT_OK) {
+        if (value > 100u) value = 100u;
+        if (s_state_mutex) tal_mutex_lock(s_state_mutex);
+        s_state.air_conditioner_on = (value != 0u);
+        s_state.air_conditioner_speed = (uint8_t)value;
+        if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
+        any_success = true;
+    }
+
+    if (!any_success) {
+        PR_WARN("[SMART_HOME] wireless state sync failed; returning cached state");
+    }
+}
+#endif
 
 /**
  * @brief smart_home_control tool callback
@@ -661,8 +820,46 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
         }
 
     /* ================================================================
-     *  Curtain
+     *  Air conditioner (DC motor fan)
      * ================================================================ */
+    } else if (strcmp(device, "air_conditioner") == 0) {
+
+        if (strcmp(action, "on") == 0) {
+            hw_rt = smart_home_set_air_conditioner(true);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Air conditioner is now ON at %d%% fan speed"
+                     : "error: air conditioner on failed (rt=%d)",
+                     s_state.air_conditioner_speed, hw_rt);
+        } else if (strcmp(action, "off") == 0) {
+            hw_rt = smart_home_set_air_conditioner(false);
+            snprintf(buf, sizeof(buf),
+                     (hw_rt == OPRT_OK) ? "Air conditioner is now OFF"
+                     : "error: air conditioner off failed (rt=%d)", hw_rt);
+        } else if (strcmp(action, "set_speed") == 0) {
+            if (!value) {
+                snprintf(buf, sizeof(buf),
+                         "error: 'set_speed' requires a value from 0 to 100");
+            } else {
+                char *endptr = NULL;
+                long speed = strtol(value, &endptr, 10);
+                if (endptr == value || *endptr != '\0' || speed < 0 || speed > 100) {
+                    snprintf(buf, sizeof(buf),
+                             "error: invalid fan speed '%s'. Expected integer 0-100", value);
+                } else {
+                    hw_rt = smart_home_set_air_conditioner_speed((int)speed);
+                    snprintf(buf, sizeof(buf),
+                             (hw_rt == OPRT_OK) ? "Air conditioner fan speed set to %d%%"
+                             : "error: air conditioner set_speed failed (rt=%d)",
+                             (int)speed, hw_rt);
+                }
+            }
+        } else {
+            snprintf(buf, sizeof(buf),
+                     "error: unknown action '%s' for air_conditioner. "
+                     "Valid: on, off, set_speed", action);
+        }
+
+    /* Legacy curtain command kept temporarily for old scheduled tasks. */
     } else if (strcmp(device, "curtain") == 0) {
 
         if (strcmp(action, "open") == 0) {
@@ -729,7 +926,7 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
         snprintf(buf, sizeof(buf),
                  "error: unknown device '%s'. "
                  "Valid devices: light_living, light_bedroom, "
-                 "color_bulb, curtain, doorbell",
+                 "color_bulb, air_conditioner, doorbell",
                  device);
     }
 
@@ -746,8 +943,10 @@ static OPERATE_RET __tool_smart_home_control(const MCP_PROPERTY_LIST_T *properti
             dev = (action && strcmp(action, "set_color") == 0)
                       ? SMART_HOME_DEV_COLOR_BULB_RGB
                       : SMART_HOME_DEV_COLOR_BULB;
+        } else if (strcmp(device, "air_conditioner") == 0) {
+            dev = SMART_HOME_DEV_AIR_CONDITIONER;
         } else if (strcmp(device, "curtain") == 0) {
-            dev = SMART_HOME_DEV_CURTAIN;
+            dev = SMART_HOME_DEV_AIR_CONDITIONER;
         } else if (strcmp(device, "doorbell") == 0) {
             dev = SMART_HOME_DEV_DOORBELL;
         } else {
@@ -782,10 +981,15 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
 {
     char buf[RESULT_BUF];
     bool light_living_on, light_bedroom_on, color_bulb_on;
+    bool air_conditioner_on;
     bool doorbell_ringing;
-    uint8_t color_r, color_g, color_b, curtain_angle;
+    uint8_t color_r, color_g, color_b, air_conditioner_speed;
 
     PR_NOTICE("[SMART_HOME] status query");
+
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    __sync_wireless_state();
+#endif
 
     /* Snapshot under lock so all fields are consistent */
     if (s_state_mutex) tal_mutex_lock(s_state_mutex);
@@ -795,10 +999,13 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
     color_r          = s_state.color_r;
     color_g          = s_state.color_g;
     color_b          = s_state.color_b;
-    curtain_angle    = s_state.curtain_angle;
+    air_conditioner_on = s_state.air_conditioner_on;
+    air_conditioner_speed = s_state.air_conditioner_speed;
     doorbell_ringing = s_state.doorbell_ringing;
     if (s_state_mutex) tal_mutex_unlock(s_state_mutex);
 
+    /* Former curtain status formatter retained out of the build for history. */
+#if 0
     snprintf(buf, sizeof(buf),
              "Living room light: %s | "
              "Bedroom light: %s | "
@@ -809,7 +1016,19 @@ static OPERATE_RET __tool_smart_home_status(const MCP_PROPERTY_LIST_T *propertie
              light_bedroom_on ? "ON" : "OFF",
              color_bulb_on    ? "ON" : "OFF",
              color_r, color_g, color_b,
-             curtain_angle,
+             air_conditioner_on ? "ON" : "OFF",
+             air_conditioner_speed,
+             doorbell_ringing ? "RINGING" : "OFF");
+#endif
+    snprintf(buf, sizeof(buf),
+             "Living room light: %s | Bedroom light: %s | "
+             "Color bulb: %s (R:%d G:%d B:%d) | "
+             "Air conditioner: %s (fan:%d%%) | Doorbell: %s",
+             light_living_on ? "ON" : "OFF",
+             light_bedroom_on ? "ON" : "OFF",
+             color_bulb_on ? "ON" : "OFF",
+             color_r, color_g, color_b,
+             air_conditioner_on ? "ON" : "OFF", air_conditioner_speed,
              doorbell_ringing ? "RINGING" : "OFF");
 
     ai_mcp_return_value_set_str(ret_val, buf);
@@ -851,30 +1070,52 @@ OPERATE_RET tool_smart_home_register(void)
         }
     }
 
+#if defined(SMART_HOME_BACKEND_UDP) && (SMART_HOME_BACKEND_UDP == 1)
+    rt = smart_home_udp_init();
+    if (rt != OPRT_OK) {
+        PR_WARN("[SMART_HOME] UDP backend init deferred: %d", rt);
+        rt = OPRT_OK;
+    }
+#endif
+
     /* smart_home_control */
     TUYA_CALL_ERR_RETURN(
         AI_MCP_TOOL_ADD(
             "smart_home_control",
             "Control a simulated smart home device on the breadboard.\n"
             "Devices:\n"
+            "  IMPORTANT: the former curtain has been replaced by air_conditioner.\n"
+            "  air_conditioner - DC motor fan on the wireless ESP32 receiver\n"
+            "  light_living - Living room LED\n"
+            "  light_bedroom - Bedroom LED\n"
+            "  color_bulb - RGB LED\n"
+            "  doorbell - Buzzer (not installed on the wireless receiver)\n"
+#if 0
             "  light_living  — Living room light (yellow LED on P16)\n"
             "  light_bedroom — Bedroom light (blue LED on P14)\n"
             "  color_bulb    — RGB color bulb (3-ch PWM on P24/P25/P8)\n"
             "  curtain       — Motorized curtain (servo SG90 on P32)\n"
             "  doorbell      — Doorbell buzzer (PWM on P19)\n"
+#endif
             "Actions per device:\n"
+            "  air_conditioner : on, off, set_speed (value=\"0-100\")\n"
+            "  light_living / light_bedroom : on, off, toggle\n"
+            "  color_bulb : on, off, toggle, set_color (value=\"R,G,B\")\n"
+            "  doorbell : ring, stop",
+#if 0
             "  light_living / light_bedroom : on, off, toggle\n"
             "  color_bulb : on, off, toggle, set_color (value=\"R,G,B\")\n"
             "  curtain    : open, close, set_angle (value=\"0-180\")\n"
             "  doorbell   : ring, stop",
+#endif
             __tool_smart_home_control, NULL,
             MCP_PROP_STR("device", "Device name: light_living, light_bedroom, "
-                                   "color_bulb, curtain, doorbell"),
+                                   "color_bulb, air_conditioner, doorbell"),
             MCP_PROP_STR("action", "Action to perform: on, off, toggle, "
-                                   "set_color, open, close, set_angle, ring, stop"),
+                                   "set_color, set_speed, ring, stop"),
             MCP_PROP_STR("value", "Optional parameter value "
                                   "(e.g. \"255,147,41\" for set_color, "
-                                  "\"90\" for set_angle)")
+                                  "\"60\" for set_speed)")
         )
     );
 
@@ -884,7 +1125,7 @@ OPERATE_RET tool_smart_home_register(void)
             "smart_home_status",
             "Query the current state of all simulated smart home devices. "
             "Returns ON/OFF status for each light, RGB values for the color bulb, "
-            "angle for the curtain, and ringing status for the doorbell.",
+            "fan speed for the air conditioner, and ringing status for the doorbell.",
             __tool_smart_home_status, NULL
         )
     );

@@ -87,10 +87,12 @@ static const char *__json_get_string(const cJSON *item)
  * STREAM_STOP callback / tool hook (producers).
  */
 typedef struct {
-    SEM_HANDLE   sem;           /* Posted when cloud AI finishes one round  */
-    MUTEX_HANDLE lock;          /* Guards tool_called / tool_result         */
-    bool         tool_called;   /* True if __on_tool_executed fired         */
-    bool         tool_call_ok;  /* True if the tool returned OPRT_OK       */
+    SEM_HANDLE   sem;              /* Posted when cloud AI finishes one round  */
+    MUTEX_HANDLE lock;             /* Guards tool_called / tool_result         */
+    bool         active;           /* True while a turn is in progress          */
+    bool         cancel_requested; /* True when user input cancels the turn    */
+    bool         tool_called;      /* True if __on_tool_executed fired         */
+    bool         tool_call_ok;     /* True if the tool returned OPRT_OK       */
     char         tool_result[TOOL_RESULT_BUF_SIZE]; /* Last tool summary    */
 } turn_state_t;
 
