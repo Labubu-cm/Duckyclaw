@@ -42,7 +42,7 @@ typedef enum {
     SMART_HOME_DEV_LIGHT_BEDROOM,
     SMART_HOME_DEV_COLOR_BULB,
     SMART_HOME_DEV_COLOR_BULB_RGB,
-    SMART_HOME_DEV_CURTAIN,
+    SMART_HOME_DEV_AIR_CONDITIONER,
     SMART_HOME_DEV_DOORBELL,
 } SMART_HOME_DEV_E;
 
@@ -57,7 +57,9 @@ typedef struct {
     uint8_t color_r;
     uint8_t color_g;
     uint8_t color_b;
-    uint8_t curtain_angle;
+    bool    air_conditioner_on;
+    uint8_t air_conditioner_speed;
+    uint8_t curtain_angle; /* Legacy source compatibility; not reported. */
     bool    doorbell_ringing;
 } SMART_HOME_STATE_T;
 
@@ -89,7 +91,8 @@ OPERATE_RET smart_home_set_light_living(bool on);
 OPERATE_RET smart_home_set_light_bedroom(bool on);
 OPERATE_RET smart_home_set_color_bulb(bool on);
 OPERATE_RET smart_home_set_color_bulb_rgb(uint8_t r, uint8_t g, uint8_t b);
-OPERATE_RET smart_home_set_curtain_angle(int angle);
+OPERATE_RET smart_home_set_air_conditioner(bool on);
+OPERATE_RET smart_home_set_air_conditioner_speed(int speed_percent);
 OPERATE_RET smart_home_set_doorbell(bool on);
 
 /* ---------------------------------------------------------------------------

@@ -8,6 +8,10 @@
 
 #include "tuya_cloud_types.h"
 
+#if __has_include("tuya_config_secrets.h")
+#include "tuya_config_secrets.h"
+#endif
+
 /**
  * @brief configure the product information
  *
@@ -23,11 +27,16 @@
  */
 
 #ifndef TUYA_PRODUCT_ID
-#define TUYA_PRODUCT_ID "tc4npvmouw5nggae"
+#define TUYA_PRODUCT_ID "your_tuya_product_id"
 #endif
 
-#define TUYA_OPENSDK_UUID    "uuidb3cc11fdcf5464cb"             // Please change the correct uuid
-#define TUYA_OPENSDK_AUTHKEY "DPEIfvC7d2N2wn3aRLvehEVAwXE9FCpK" // Please change the correct authkey
+#ifndef TUYA_OPENSDK_UUID
+#define TUYA_OPENSDK_UUID "your_tuya_device_uuid"
+#endif
+
+#ifndef TUYA_OPENSDK_AUTHKEY
+#define TUYA_OPENSDK_AUTHKEY "your_tuya_device_authkey"
+#endif
 
 /**
  * @brief PINCODE for AP provisioning

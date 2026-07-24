@@ -1,0 +1,161 @@
+menu "configure app (your_chat_bot) "
+
+config APP_CONFIG
+    bool
+    default y
+
+# When display2 is active, the old display system (ENABLE_COMP_AI_DISPLAY /
+# ENABLE_AI_CHAT_CUSTOM_UI) is neither needed nor wanted. The CMakeLists.txt
+# already enforces mutual exclusion at compile time — this ensures Kconfig
+# follows the same rule so menuconfig stays clean and board configs don't
+# accidentally carry conflicting options.
+if !ENABLE_CHAT_DISPLAY2
+
+config APP_OLD_DISPLAY_ENABLE
+    bool
+    default y
+    select ENABLE_COMP_AI_DISPLAY
+    select ENABLE_AI_CHAT_CUSTOM_UI
+
+endif # !ENABLE_CHAT_DISPLAY2
+
+config TUYA_PRODUCT_ID
+    string "product ID of project"
+    default "qwtvvqpm9rphdjkn"
+
+config ENABLE_BATTERY
+    bool "enable the battery module"
+    default n
+
+choice SMART_HOME_BACKEND
+    prompt "Smart-home device backend"
+    default SMART_HOME_BACKEND_LOCAL
+    help
+        Select whether smart-home devices are driven by T5AI GPIO/PWM or
+        by an ESP32 receiver over Wi-Fi UDP. MCP tool names stay unchanged.
+
+config SMART_HOME_BACKEND_LOCAL
+    bool "Local T5AI GPIO/PWM"
+
+config SMART_HOME_BACKEND_UDP
+    bool "ESP32-WROOM-32 over Wi-Fi UDP"
+
+endchoice
+
+config SMART_HOME_UDP_LOCAL_PORT
+    int "T5AI UDP port"
+    range 1024 65535
+    default 4211
+    depends on SMART_HOME_BACKEND_UDP
+
+config SMART_HOME_UDP_REMOTE_PORT
+    int "ESP32 UDP port"
+    range 1024 65535
+    default 4210
+    depends on SMART_HOME_BACKEND_UDP
+
+config SMART_HOME_UDP_ACK_TIMEOUT_MS
+    int "Wireless command ACK timeout (ms)"
+    range 100 2000
+    default 300
+    depends on SMART_HOME_BACKEND_UDP
+
+config SMART_HOME_UDP_RETRY_COUNT
+    int "Wireless command retry count"
+    range 1 5
+    default 3
+    depends on SMART_HOME_BACKEND_UDP
+
+config SMART_HOME_UDP_OFFLINE_TIMEOUT_MS
+    int "Wireless receiver offline timeout (ms)"
+    range 1000 30000
+    default 3000
+    depends on SMART_HOME_BACKEND_UDP
+
+config ENABLE_GESTURE
+    bool "enable gesture recognition (MPU6050)"
+    default n
+    depends on ENABLE_CHAT_DISPLAY2
+    help
+        Enables MPU6050-based gesture recognition.
+        Tap, direction (left/right/up/down), and shake gestures are
+        mapped to emotion GIFs on the display.
+        Wiring: SCL=P6, SDA=P7, AD0=GND
+
+config ENABLE_SERVO_EARS
+    bool "Enable dual 360-degree servo emotion interaction"
+    default y
+    depends on ENABLE_CHAT_DISPLAY2
+    help
+        Drive two continuous-rotation servos from the same emotion events
+        used by the GIF display. GPIO_36/PWM4 is the left servo and
+        GPIO_34/PWM3 is the right servo by default.
+
+config SERVO_EARS_PWM_CH_LEFT
+    int "Left servo PWM channel"
+    range 0 5
+    default 4
+    depends on ENABLE_SERVO_EARS
+
+config SERVO_EARS_PWM_CH_RIGHT
+    int "Right servo PWM channel"
+    range 0 5
+    default 3
+    depends on ENABLE_SERVO_EARS
+
+config SERVO_EARS_AUTO_CALIBRATE
+    bool "Auto-calibrate against mechanical end stops"
+    default n
+    depends on ENABLE_SERVO_EARS
+    help
+        Enable only when both servo mechanisms have safe mechanical end
+        stops. A free-spinning 360-degree servo has no detectable zero and
+        must not use timed end-stop calibration.
+
+config ENABLE_DUCKYCLAW_AGENT
+    bool "Enable DuckyClaw Agent Engine"
+    default n
+    help
+        Integrates DuckyClaw agent loop, sys_bus, Feishu IM, MCP tools,
+        memory, skills, and cron into your_chat_bot.
+        When disabled, runs in original voice-chat-only mode (Phase 1).
+
+config DUCKY_CLAW_AGENT_STACK
+    int "Agent loop thread stack size (bytes)"
+    default 24576
+    depends on ENABLE_DUCKYCLAW_AGENT
+
+config ENABLE_MULTI_ROLE_WAKEUP
+    bool "Enable UART2 multi-wake role selection"
+    default y
+    depends on ENABLE_DUCKYCLAW_AGENT
+    depends on ENABLE_COMP_AI_MODE_WAKEUP
+    help
+        Receive A0 01 00 (Jarvis) or A0 01 01 (Lingxi) on UART2,
+        switch the cloud AI role, and enter normal listening mode.
+        UART2 uses P30 RX and P31 TX at 9600 8N1.
+
+config DUCKY_CLAW_CONTEXT_BUF_SIZE
+    int "Agent context buffer size (bytes)"
+    default 32768
+    depends on ENABLE_DUCKYCLAW_AGENT
+
+config DUCKY_CLAW_HISTORY_MAX_COUNT
+    int "Max history message count"
+    default 10
+    depends on ENABLE_DUCKYCLAW_AGENT
+
+config SYS_BUS_OUTBOUND_STACK_SIZE
+    int "Sys bus outbound dispatch stack size (bytes)"
+    default 8192
+    depends on ENABLE_DUCKYCLAW_AGENT
+
+config CRON_THREAD_STACK
+    int "Cron service thread stack size (bytes)"
+    default 6144
+    depends on ENABLE_DUCKYCLAW_AGENT
+
+rsource "../ai_components/Kconfig"
+rsource "src/display/display2/Kconfig"
+
+endmenu

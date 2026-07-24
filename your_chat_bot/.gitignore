@@ -1,7 +1,7 @@
 app_default.config
 include/tuya_app_config_secrets.h
+include/tuya_config_secrets.h
 .build/
 dist/
 .cache/
-.claude/
 *.log

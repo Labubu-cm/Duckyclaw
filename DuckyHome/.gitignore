@@ -1,0 +1,6 @@
+app_default.config
+include/tuya_app_config_secrets.h
+.build/
+.cache/
+dist/
+*.log

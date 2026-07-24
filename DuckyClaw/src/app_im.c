@@ -21,6 +21,7 @@
 #include "ws_server.h"
 #include <stdatomic.h>
 #include "tool_smart_home.h"
+#include "agent_loop.h"
 
 /***********************************************************
 ************************macro define************************
@@ -172,6 +173,8 @@ static void __im_bridge_task(void *arg)
         strncpy(io.chat_id, im.chat_id, sizeof(io.chat_id) - 1);
         io.content       = im.content;        /* pointer ownership transfer */
 
+        /* New user input takes priority over an unfinished cloud response. */
+        agent_loop_cancel_current_turn();
         if (sys_bus_push_inbound(&io) != OPRT_OK) {
             PR_ERR("app_im: sys_bus_push_inbound failed");
             im_free(io.content);
@@ -366,7 +369,7 @@ void smart_home_on_device_changed(SMART_HOME_DEV_E device)
         case SMART_HOME_DEV_LIGHT_LIVING:  name = "light_living";  break;
         case SMART_HOME_DEV_LIGHT_BEDROOM: name = "light_bedroom"; break;
         case SMART_HOME_DEV_COLOR_BULB_RGB:name = "color_bulb_rgb";break;
-        case SMART_HOME_DEV_CURTAIN:       name = "curtain";       break;
+        case SMART_HOME_DEV_AIR_CONDITIONER:name = "air_conditioner";break;
         case SMART_HOME_DEV_DOORBELL:      name = "doorbell";      break;
         default: break;
     }
